@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+*_BW.pdf
+*_Color.pdf
+*_拼装指南.txt
