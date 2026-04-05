@@ -3,23 +3,46 @@ from PIL import Image, ImageChops
 import os
 import argparse
 
-def is_color_page(page, tolerance=15):
-    """判断单页是否包含彩色内容"""
+def is_color_page(page, color_tolerance=15, color_area_ratio=0.005):
+    """
+    判断单页是否包含【大面积】彩色内容。
+    color_tolerance: 色彩容差，过滤灰阶色差（如暖灰、冷灰背景）。
+    color_area_ratio: 彩色像素占比阈值（默认 0.5%），用于忽略超链接、细线引用框等小面积色彩。
+    """
     matrix = fitz.Matrix(0.25, 0.25)
     pix = page.get_pixmap(matrix=matrix, colorspace=fitz.csRGB)
     
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
     r, g, b = img.split()
     
-    diff_rg = ImageChops.difference(r, g).getextrema()[1]
-    diff_rb = ImageChops.difference(r, b).getextrema()[1]
+    # 评估通道分离度
+    diff_rg = ImageChops.difference(r, g)
+    diff_rb = ImageChops.difference(r, b)
     
-    if diff_rg > tolerance or diff_rb > tolerance:
+    # 将差异大于 tolerance 的像素标记为 255 (白色)，否则为 0 (黑色)
+    mask_rg = diff_rg.point(lambda p: 255 if p > color_tolerance else 0, mode="1")
+    mask_rb = diff_rb.point(lambda p: 255 if p > color_tolerance else 0, mode="1")
+    
+    # 合并两个蒙版：只要有一个通道差异大，该像素即判定为真正的彩色像素
+    color_mask = ImageChops.lighter(mask_rg.convert("L"), mask_rb.convert("L"))
+    
+    # 统计被判定为彩色的像素点数量
+    colors = color_mask.getcolors()
+    color_pixels = 0
+    if colors:
+        for count, value in colors:
+            if value > 0:  # value 为 255 代表彩色像素
+                color_pixels += count
+                
+    total_pixels = img.width * img.height
+    actual_ratio = color_pixels / total_pixels
+    
+    # 只有当彩色面积超过阈值，才真正送入彩色打印流
+    if actual_ratio > color_area_ratio:
         return True
     return False
 
 def process_double_sided(src_doc, bw_doc, color_doc, guide_lines):
-    """双面模式：以物理纸张（两页合一）为单位进行路由打包"""
     color_sheets = 0
     bw_sheets = 0
     
@@ -34,7 +57,6 @@ def process_double_sided(src_doc, bw_doc, color_doc, guide_lines):
         front_is_color = is_color_page(src_doc[front_idx])
         back_is_color = is_color_page(src_doc[back_idx]) if has_back else False
 
-        # 正反面但凡有一面是彩色，整张物理纸丢进彩色堆
         if front_is_color or back_is_color:
             color_doc.insert_pdf(src_doc, from_page=front_idx, to_page=back_idx if has_back else front_idx)
             color_sheets += 1
@@ -49,7 +71,6 @@ def process_double_sided(src_doc, bw_doc, color_doc, guide_lines):
     return bw_sheets, color_sheets
 
 def process_single_sided(src_doc, bw_doc, color_doc, guide_lines):
-    """单面模式：以独立页为单位进行纯净抽取"""
     color_sheets = 0
     bw_sheets = 0
     
@@ -75,7 +96,6 @@ def process_pdf(input_path, is_single_sided):
     print(f"当前模式: {'【单面】纯净抽取' if is_single_sided else '【双面】按物理纸张打包'}")
     print("-" * 40)
     
-    # 构造输出文件名
     file_dir, file_name = os.path.split(input_path)
     base_name, _ = os.path.splitext(file_name)
     
@@ -91,13 +111,11 @@ def process_pdf(input_path, is_single_sided):
     guide_title = "单面打印物理拼装指南" if is_single_sided else "双面打印物理拼装指南"
     guide_lines = [f"--- PDF {guide_title} ---", ""]
     
-    # 根据参数调用不同的处理引擎
     if is_single_sided:
         bw_sheets, color_sheets = process_single_sided(src_doc, bw_doc, color_doc, guide_lines)
     else:
         bw_sheets, color_sheets = process_double_sided(src_doc, bw_doc, color_doc, guide_lines)
         
-    # 落盘保存
     bw_doc.save(bw_file)
     color_doc.save(color_file)
     
@@ -117,8 +135,6 @@ def process_pdf(input_path, is_single_sided):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="按页面色彩自动分离 PDF 的流水线工具")
     parser.add_argument("input_pdf", help="要处理的 PDF 文件路径（支持当前目录或绝对路径）")
-    
-    # 增加可选开关。如果不带此开关，args.single 默认为 False。
     parser.add_argument("--single", action="store_true", help="启用单面打印模式。如果不传此参数，默认执行双面打印逻辑。")
     
     args = parser.parse_args()
